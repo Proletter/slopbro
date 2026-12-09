@@ -32,7 +32,7 @@ import sys
 import threading
 import time
 from hashlib import sha1
-from http.server import BaseHTTPRequestHandler, HTTPServer, SimpleHTTPRequestHandler
+from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlsplit
 
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -802,7 +802,8 @@ def _start_http_server(handler, bind_host, preferred_port):
     server = None
     for port in (preferred_port, 0):
         try:
-            server = HTTPServer((bind_host, port), handler)
+            # Browser preconnections must not block subsequent download requests.
+            server = ThreadingHTTPServer((bind_host, port), handler)
             break
         except OSError:
             server = None

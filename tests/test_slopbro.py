@@ -1,7 +1,10 @@
+import http.client
 import io
 import os
+import socket
 import ssl
 import tempfile
+import threading
 import unittest
 from unittest.mock import Mock, call, patch
 
@@ -116,6 +119,57 @@ class CommandLineTests(unittest.TestCase):
         self.runners["run"].assert_called_once()
 
 
+class HTTPServerTests(unittest.TestCase):
+    def test_idle_connection_does_not_block_requests(self):
+        for mode in ("payload", "simple"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as root:
+                tracker = slopbro.RequestedFilesTracker(["index.html"])
+                payload = b"payload"
+                with open(os.path.join(root, "index.html"), "wb") as source:
+                    source.write(payload)
+                if mode == "payload":
+                    handler_class = slopbro.make_tracking_handler(
+                        root, tracker, ["index.html"], False, True,
+                    )
+                    expected = payload
+                else:
+                    handler_class = slopbro.make_test_connection_handler()
+                    expected = slopbro.TEST_CONNECTION_MESSAGE.encode("utf-8")
+
+                accepted = threading.Event()
+
+                class ObservedHandler(handler_class):
+                    def handle(self):
+                        accepted.set()
+                        super().handle()
+
+                    def log_message(self, *args):
+                        pass
+
+                server = slopbro._start_http_server(ObservedHandler, "127.0.0.1", 0)
+                idle = None
+                connection = http.client.HTTPConnection(*server.server_address, timeout=2)
+                try:
+                    # A browser can open a socket before sending any HTTP bytes.
+                    idle = socket.create_connection(server.server_address, timeout=2)
+                    self.assertTrue(accepted.wait(2), "idle connection was not accepted")
+                    connection.request("GET", "/index.html")
+                    try:
+                        response = connection.getresponse()
+                    except socket.timeout:
+                        self.fail("idle connection blocked the second HTTP request")
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(response.read(), expected)
+                    if mode == "payload":
+                        self.assertTrue(tracker.wait_for_all(2))
+                finally:
+                    if idle is not None:
+                        idle.close()
+                    server.shutdown()
+                    connection.close()
+                    server.server_close()
+
+
 class HandlerTests(unittest.TestCase):
     def _make_tracking_handler(
         self,
@@ -156,7 +210,7 @@ class HandlerTests(unittest.TestCase):
                     outcomes = [OSError("port unavailable")] * failed_attempts
                     if failed_attempts < 2:
                         outcomes.append(server)
-                    with patch.object(slopbro, "HTTPServer", side_effect=outcomes) as factory:
+                    with patch.object(slopbro, "ThreadingHTTPServer", side_effect=outcomes) as factory:
                         with patch.object(slopbro.threading, "Thread") as thread:
                             if mode == "simple":
                                 starter = slopbro.start_test_connection_server
